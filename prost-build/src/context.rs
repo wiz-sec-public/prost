@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use prost_types::{
     field_descriptor_proto::{Label, Type},
@@ -302,5 +303,103 @@ impl<'a> Context<'a> {
             .type_name_domains
             .get_first(fq_message_name)
             .map_or("", |name| name.as_str())
+    }
+
+    fn message_has_lifetime_internal(
+        &self,
+        fq_message_name: &str,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        visited.insert(fq_message_name.to_string());
+        assert_eq!(".", &fq_message_name[..1]);
+        self.message_graph
+            .get_message(fq_message_name)
+            .unwrap()
+            .field
+            .iter()
+            .any(|field| self.field_has_lifetime_internal(fq_message_name, field, visited))
+    }
+
+    pub fn message_has_lifetime(&self, fq_message_name: &str) -> bool {
+        let mut visited = Default::default();
+        self.message_has_lifetime_internal(fq_message_name, &mut visited)
+    }
+
+    fn field_has_lifetime_internal(
+        &self,
+        fq_message_name: &str,
+        field: &FieldDescriptorProto,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        assert_eq!(".", &fq_message_name[..1]);
+
+        if field.r#type() == Type::Message {
+            if visited.contains(field.type_name()) {
+                return false;
+            }
+            self.message_has_lifetime_internal(field.type_name(), visited)
+        } else {
+            matches!(field.r#type(), Type::Bytes | Type::String)
+                && self
+                    .config
+                    .cowed
+                    .get_first_field(fq_message_name, field.name())
+                    .is_some()
+        }
+    }
+
+    pub fn field_has_lifetime(&self, fq_message_name: &str, field: &FieldDescriptorProto) -> bool {
+        let mut visited = Default::default();
+        self.field_has_lifetime_internal(fq_message_name, field, &mut visited)
+    }
+
+    /// Returns whether the Rust type for this message field needs to be `Cow<'a, _>`.
+    ///
+    /// This can be explicitly configured with `Config::cowed`.
+    pub fn should_cow_message_field(
+        &self,
+        fq_message_name: &str,
+        field: &FieldDescriptorProto,
+    ) -> bool {
+        self.should_cow_impl(fq_message_name, None, field)
+    }
+
+    /// Returns whether the Rust type for this field in the oneof needs to be `Cow<'a, _>`.
+    ///
+    /// This can be explicitly configured with `Config::cowed`.
+    pub fn should_cow_oneof_field(
+        &self,
+        fq_message_name: &str,
+        oneof_name: &str,
+        field: &FieldDescriptorProto,
+    ) -> bool {
+        self.should_cow_impl(fq_message_name, Some(oneof_name), field)
+    }
+
+    /// Returns whether the Rust type for this field needs to be `Cow<_>`.
+    fn should_cow_impl(
+        &self,
+        fq_message_name: &str,
+        oneof: Option<&str>,
+        field: &FieldDescriptorProto,
+    ) -> bool {
+        let fd_type = field.r#type();
+
+        // We only support Cow for Bytes and String
+        if !matches!(
+            fd_type,
+            Type::Message | Type::Group | Type::Bytes | Type::String
+        ) {
+            return false;
+        }
+
+        let config_path = match oneof {
+            None => Cow::Borrowed(fq_message_name),
+            Some(ooname) => Cow::Owned(format!("{fq_message_name}.{ooname}")),
+        };
+        self.config
+            .cowed
+            .get_first_field(&config_path, field.name())
+            .is_some()
     }
 }
