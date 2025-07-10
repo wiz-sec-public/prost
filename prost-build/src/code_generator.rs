@@ -261,6 +261,9 @@ impl<'b> CodeGenerator<'_, 'b> {
         self.push_indent();
         self.buf.push_str("pub struct ");
         self.buf.push_str(&to_upper_camel(&message_name));
+        if self.context.message_has_lifetime(&fq_message_name) {
+            self.buf.push_str("<'a>");
+        }
         self.buf.push_str(" {\n");
 
         self.depth += 1;
@@ -413,13 +416,17 @@ impl<'b> CodeGenerator<'_, 'b> {
         let boxed = self
             .context
             .should_box_message_field(fq_message_name, &field.descriptor);
-        let ty = self.resolve_type(&field.descriptor, fq_message_name);
+        let cowed = self
+            .context
+            .should_cow_message_field(fq_message_name, &field.descriptor);
+        let ty = self.resolve_type(&field.descriptor, fq_message_name, cowed);
 
         debug!(
-            "    field: {:?}, type: {:?}, boxed: {}",
+            "    field: {:?}, type: {:?}, boxed: {} cowed: {}",
             field.descriptor.name(),
             ty,
-            boxed
+            boxed,
+            cowed
         );
 
         self.append_doc(fq_message_name, Some(field.descriptor.name()));
@@ -431,10 +438,10 @@ impl<'b> CodeGenerator<'_, 'b> {
 
         self.push_indent();
         self.buf.push_str("#[prost(");
-        let type_tag = self.field_type_tag(&field.descriptor);
+        let type_tag = self.field_type_tag(&field.descriptor, cowed);
         self.buf.push_str(&type_tag);
 
-        if type_ == Type::Bytes {
+        if !cowed && type_ == Type::Bytes {
             let bytes_type = self
                 .context
                 .bytes_type(fq_message_name, field.descriptor.name());
@@ -536,8 +543,11 @@ impl<'b> CodeGenerator<'_, 'b> {
         key: &FieldDescriptorProto,
         value: &FieldDescriptorProto,
     ) {
-        let key_ty = self.resolve_type(key, fq_message_name);
-        let value_ty = self.resolve_type(value, fq_message_name);
+        let map_cowed = self
+            .context
+            .should_cow_message_field(fq_message_name, &field.descriptor);
+        let key_ty = self.resolve_type(key, fq_message_name, map_cowed);
+        let value_ty = self.resolve_type(value, fq_message_name, map_cowed);
 
         debug!(
             "    map field: {:?}, key type: {:?}, value type: {:?}",
@@ -552,8 +562,8 @@ impl<'b> CodeGenerator<'_, 'b> {
         let map_type = self
             .context
             .map_type(fq_message_name, field.descriptor.name());
-        let key_tag = self.field_type_tag(key);
-        let value_tag = self.map_value_type_tag(value);
+        let key_tag = self.field_type_tag(key, map_cowed);
+        let value_tag = self.map_value_type_tag(value, map_cowed);
 
         self.buf.push_str(&format!(
             "#[prost({} = \"{}, {}\", tag = \"{}\")]\n",
@@ -594,9 +604,14 @@ impl<'b> CodeGenerator<'_, 'b> {
         self.append_field_attributes(fq_message_name, oneof.descriptor.name());
         self.push_indent();
         self.buf.push_str(&format!(
-            "pub {}: ::core::option::Option<{}>,\n",
+            "pub {}: ::core::option::Option<{}{}>,\n",
             oneof.rust_name(),
-            type_name
+            type_name,
+            if self.context.message_has_lifetime(fq_message_name) {
+                "<'a>"
+            } else {
+                ""
+            },
         ));
     }
 
@@ -634,6 +649,9 @@ impl<'b> CodeGenerator<'_, 'b> {
         self.push_indent();
         self.buf.push_str("pub enum ");
         self.buf.push_str(&oneof.type_name());
+        if self.context.message_has_lifetime(fq_message_name) {
+            self.buf.push_str("<'a>");
+        }
         self.buf.push_str(" {\n");
 
         self.path.push(2);
@@ -643,8 +661,14 @@ impl<'b> CodeGenerator<'_, 'b> {
             self.append_doc(fq_message_name, Some(field.descriptor.name()));
             self.path.pop();
 
+            let cowed = self.context.should_cow_oneof_field(
+                fq_message_name,
+                oneof.descriptor.name(),
+                &field.descriptor,
+            );
+
             self.push_indent();
-            let ty_tag = self.field_type_tag(&field.descriptor);
+            let ty_tag = self.field_type_tag(&field.descriptor, cowed);
             self.buf.push_str(&format!(
                 "#[prost({}, tag = \"{}\")]\n",
                 ty_tag,
@@ -653,7 +677,7 @@ impl<'b> CodeGenerator<'_, 'b> {
             self.append_field_attributes(&oneof_name, field.descriptor.name());
 
             self.push_indent();
-            let ty = self.resolve_type(&field.descriptor, fq_message_name);
+            let ty = self.resolve_type(&field.descriptor, fq_message_name, cowed);
 
             let boxed = self.context.should_box_oneof_field(
                 fq_message_name,
@@ -662,10 +686,11 @@ impl<'b> CodeGenerator<'_, 'b> {
             );
 
             debug!(
-                "    oneof: {:?}, type: {:?}, boxed: {}",
+                "    oneof: {:?}, type: {:?}, boxed: {} cowed: {}",
                 field.descriptor.name(),
                 ty,
-                boxed
+                boxed,
+                cowed,
             );
 
             if boxed {
@@ -881,8 +906,8 @@ impl<'b> CodeGenerator<'_, 'b> {
                 let name = method.name.take().unwrap();
                 let input_proto_type = method.input_type.take().unwrap();
                 let output_proto_type = method.output_type.take().unwrap();
-                let input_type = self.resolve_ident(&input_proto_type);
-                let output_type = self.resolve_ident(&output_proto_type);
+                let input_type = self.resolve_ident(&input_proto_type).0;
+                let output_type = self.resolve_ident(&output_proto_type).0;
                 let client_streaming = method.client_streaming();
                 let server_streaming = method.server_streaming();
 
@@ -945,7 +970,12 @@ impl<'b> CodeGenerator<'_, 'b> {
         self.buf.push_str("}\n");
     }
 
-    fn resolve_type(&self, field: &FieldDescriptorProto, fq_message_name: &str) -> String {
+    fn resolve_type(
+        &self,
+        field: &FieldDescriptorProto,
+        fq_message_name: &str,
+        cowed: bool,
+    ) -> String {
         match field.r#type() {
             Type::Float => String::from("f32"),
             Type::Double => String::from("f64"),
@@ -954,22 +984,38 @@ impl<'b> CodeGenerator<'_, 'b> {
             Type::Int32 | Type::Sfixed32 | Type::Sint32 | Type::Enum => String::from("i32"),
             Type::Int64 | Type::Sfixed64 | Type::Sint64 => String::from("i64"),
             Type::Bool => String::from("bool"),
+            Type::String if cowed => {
+                format!("{}::alloc::borrow::Cow<'a, str>", self.context.prost_path())
+            }
             Type::String => format!("{}::alloc::string::String", self.context.prost_path()),
+            Type::Bytes if cowed => {
+                format!(
+                    "{}::alloc::borrow::Cow<'a, [u8]>",
+                    self.context.prost_path()
+                )
+            }
             Type::Bytes => self
                 .context
                 .bytes_type(fq_message_name, field.name())
                 .rust_type()
                 .to_owned(),
-            Type::Group | Type::Message => self.resolve_ident(field.type_name()),
+            Type::Group | Type::Message => {
+                let (mut s, is_extern) = self.resolve_ident(field.type_name());
+                if !is_extern && cowed && self.context.field_has_lifetime(fq_message_name, field) {
+                    s.push_str("<'a>");
+                }
+                s
+            }
         }
     }
 
-    fn resolve_ident(&self, pb_ident: &str) -> String {
+    /// Returns the identifier and a bool indicating if its an extern
+    fn resolve_ident(&self, pb_ident: &str) -> (String, bool) {
         // protoc should always give fully qualified identifiers.
         assert_eq!(".", &pb_ident[..1]);
 
         if let Some(proto_ident) = self.context.resolve_extern_ident(pb_ident) {
-            return proto_ident;
+            return (proto_ident, true);
         }
 
         let mut local_path = self
@@ -995,14 +1041,15 @@ impl<'b> CodeGenerator<'_, 'b> {
             ident_path.next();
         }
 
-        local_path
+        let s = local_path
             .map(|_| "super".to_string())
             .chain(ident_path.map(to_snake))
             .chain(iter::once(to_upper_camel(ident_type)))
-            .join("::")
+            .join("::");
+        (s, false)
     }
 
-    fn field_type_tag(&self, field: &FieldDescriptorProto) -> Cow<'static, str> {
+    fn field_type_tag(&self, field: &FieldDescriptorProto, cowed: bool) -> Cow<'static, str> {
         match field.r#type() {
             Type::Float => Cow::Borrowed("float"),
             Type::Double => Cow::Borrowed("double"),
@@ -1017,24 +1064,26 @@ impl<'b> CodeGenerator<'_, 'b> {
             Type::Sfixed32 => Cow::Borrowed("sfixed32"),
             Type::Sfixed64 => Cow::Borrowed("sfixed64"),
             Type::Bool => Cow::Borrowed("bool"),
+            Type::String if cowed => Cow::Borrowed("cow_str"),
             Type::String => Cow::Borrowed("string"),
+            Type::Bytes if cowed => Cow::Borrowed("cow_bytes"),
             Type::Bytes => Cow::Borrowed("bytes"),
             Type::Group => Cow::Borrowed("group"),
             Type::Message => Cow::Borrowed("message"),
             Type::Enum => Cow::Owned(format!(
                 "enumeration = {:?}",
-                self.resolve_ident(field.type_name())
+                self.resolve_ident(field.type_name()).0
             )),
         }
     }
 
-    fn map_value_type_tag(&self, field: &FieldDescriptorProto) -> Cow<'static, str> {
+    fn map_value_type_tag(&self, field: &FieldDescriptorProto, cowed: bool) -> Cow<'static, str> {
         match field.r#type() {
             Type::Enum => Cow::Owned(format!(
                 "enumeration({})",
-                self.resolve_ident(field.type_name())
+                self.resolve_ident(field.type_name()).0
             )),
-            _ => self.field_type_tag(field),
+            _ => self.field_type_tag(field, cowed),
         }
     }
 
