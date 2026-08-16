@@ -173,6 +173,11 @@ fn main() {
         .unwrap();
 
     prost_build::Config::new()
+        .arc(".arc_field.Foo.bar")
+        .compile_protos(&[src.join("arc_field.proto")], includes)
+        .unwrap();
+
+    prost_build::Config::new()
         .cowed(".cowed_field.Foo")
         .bytes([".cowed_field.Bar.myBarBytes"])
         .cowed(".cowed_field.Bar.myBarCowBytes")

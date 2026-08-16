@@ -1,5 +1,6 @@
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
@@ -176,6 +177,30 @@ where
     }
     fn clear(&mut self) {
         (**self).clear()
+    }
+}
+
+impl<M> Message for Arc<M>
+where
+    M: Message + Default + Clone,
+{
+    fn encode_raw(&self, buf: &mut impl BufMut) {
+        (**self).encode_raw(buf)
+    }
+    fn merge_field(
+        &mut self,
+        tag: u32,
+        wire_type: WireType,
+        buf: &mut impl Buf,
+        ctx: DecodeContext,
+    ) -> Result<(), DecodeError> {
+        Arc::make_mut(self).merge_field(tag, wire_type, buf, ctx)
+    }
+    fn encoded_len(&self) -> usize {
+        (**self).encoded_len()
+    }
+    fn clear(&mut self) {
+        Arc::make_mut(self).clear()
     }
 }
 

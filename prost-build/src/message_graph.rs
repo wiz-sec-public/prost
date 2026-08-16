@@ -19,6 +19,7 @@ pub struct MessageGraph {
     graph: Graph<String, ()>,
     messages: HashMap<String, DescriptorProto>,
     boxed: PathMap<()>,
+    arc: PathMap<()>,
     cowed: PathMap<()>,
 }
 
@@ -26,6 +27,7 @@ impl MessageGraph {
     pub(crate) fn new<'a>(
         files: impl Iterator<Item = &'a FileDescriptorProto>,
         boxed: PathMap<()>,
+        arc: PathMap<()>,
         cowed: PathMap<()>,
     ) -> MessageGraph {
         let mut msg_graph = MessageGraph {
@@ -33,6 +35,7 @@ impl MessageGraph {
             graph: Graph::new(),
             messages: HashMap::new(),
             boxed,
+            arc,
             cowed,
         };
 
@@ -125,10 +128,14 @@ impl MessageGraph {
         if field.label() == Label::Repeated {
             false
         } else if field.r#type() == Type::Message {
-            // nested and boxed messages cannot derive Copy
+            // nested, boxed, and Arc-wrapped messages cannot derive Copy
             if self.is_nested(field.type_name(), fq_message_name)
                 || self
                     .boxed
+                    .get_first_field(fq_message_name, field.name())
+                    .is_some()
+                || self
+                    .arc
                     .get_first_field(fq_message_name, field.name())
                     .is_some()
             {

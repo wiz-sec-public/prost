@@ -36,6 +36,7 @@ pub struct Config {
     pub(crate) enum_attributes: PathMap<String>,
     pub(crate) field_attributes: PathMap<String>,
     pub(crate) boxed: PathMap<()>,
+    pub(crate) arc: PathMap<()>,
     pub(crate) cowed: PathMap<()>,
     pub(crate) prost_types: bool,
     pub(crate) strip_enum_prefix: bool,
@@ -371,6 +372,23 @@ impl Config {
         P: AsRef<str>,
     {
         self.boxed.insert(path.as_ref().to_string(), ());
+        self
+    }
+
+    /// Wrap matched message fields in an [`Arc`].
+    ///
+    /// Encoding delegates through the `Arc`; decoding uses `Arc::make_mut`.
+    /// Only meaningful for `message`-typed fields.
+    ///
+    /// # Arguments
+    ///
+    /// **`path`** - a path matching any number of fields. Follows the same
+    /// rules as [`Config::boxed`].
+    pub fn arc<P>(&mut self, path: P) -> &mut Self
+    where
+        P: AsRef<str>,
+    {
+        self.arc.insert(path.as_ref().to_string(), ());
         self
     }
 
@@ -1113,6 +1131,7 @@ impl Config {
         let message_graph = MessageGraph::new(
             requests.iter().map(|x| &x.1),
             self.boxed.clone(),
+            self.arc.clone(),
             self.cowed.clone(),
         );
         let extern_paths = ExternPaths::new(&self.extern_paths, self.prost_types)
@@ -1194,6 +1213,7 @@ impl default::Default for Config {
             enum_attributes: PathMap::default(),
             field_attributes: PathMap::default(),
             boxed: PathMap::default(),
+            arc: PathMap::default(),
             cowed: PathMap::default(),
             prost_types: true,
             strip_enum_prefix: true,

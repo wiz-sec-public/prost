@@ -409,14 +409,16 @@ impl CodeGenerator<'_> {
         let deprecated = self.deprecated(&field.descriptor);
         let optional = self.optional(&field.descriptor);
         let boxed = self.boxed(&field.descriptor, fq_message_name, None);
+        let arc = self.arc(&field.descriptor, fq_message_name, None);
         let cowed = self.cowed(&field.descriptor, fq_message_name, None);
         let ty = self.resolve_type(&field.descriptor, fq_message_name, cowed);
 
         debug!(
-            "    field: {:?}, type: {:?}, boxed: {} cowed: {}",
+            "    field: {:?}, type: {:?}, boxed: {} arc: {} cowed: {}",
             field.descriptor.name(),
             ty,
             boxed,
+            arc,
             cowed
         );
 
@@ -466,6 +468,9 @@ impl CodeGenerator<'_> {
 
         if boxed {
             self.buf.push_str(", boxed");
+        }
+        if arc {
+            self.buf.push_str(", arc");
         }
         self.buf.push_str(", tag=\"");
         self.buf.push_str(&field.descriptor.number().to_string());
@@ -520,7 +525,14 @@ impl CodeGenerator<'_> {
             self.buf
                 .push_str(&format!("{}::alloc::boxed::Box<", prost_path));
         }
+        if arc {
+            self.buf
+                .push_str(&format!("{}::alloc::sync::Arc<", prost_path));
+        }
         self.buf.push_str(&ty);
+        if arc {
+            self.buf.push('>');
+        }
         if boxed {
             self.buf.push('>');
         }
@@ -1146,6 +1158,31 @@ impl CodeGenerator<'_> {
             return true;
         }
         false
+    }
+
+    /// Returns whether the Rust type for this field should be wrapped in `Arc<_>`.
+    ///
+    /// Configured with `Config::arc`. Only applies to non-repeated message
+    /// (or group) fields.
+    fn arc(
+        &self,
+        field: &FieldDescriptorProto,
+        fq_message_name: &str,
+        oneof: Option<&str>,
+    ) -> bool {
+        let repeated = field.label == Some(Label::Repeated as i32);
+        let fd_type = field.r#type();
+        if repeated || (fd_type != Type::Message && fd_type != Type::Group) {
+            return false;
+        }
+        let config_path = match oneof {
+            None => Cow::Borrowed(fq_message_name),
+            Some(ooname) => Cow::Owned(format!("{fq_message_name}.{ooname}")),
+        };
+        self.config
+            .arc
+            .get_first_field(&config_path, field.name())
+            .is_some()
     }
 
     /// Returns whether the Rust type for this field needs to be `Cow<_>`.

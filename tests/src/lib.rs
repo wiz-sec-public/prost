@@ -56,6 +56,9 @@ mod type_names;
 #[cfg(test)]
 mod boxed_field;
 
+#[cfg(test)]
+mod arc_field;
+
 #[cfg(feature = "std")]
 #[cfg(test)]
 mod cowed_field;
